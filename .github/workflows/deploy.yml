@@ -132,7 +132,7 @@ jobs:
               SMTP_HOST: "\"smtp.gmail.com\"",
               SMTP_PORT: "\"587\"",
               SMTP_USER: "\"support@satmi.in\"",
-              SMTP_PASS: "\"psucejbasbscslux\"",
+              SMTP_PASS: "\"iiuwctyrsrukntqn\"",
               SMTP_SENDER_NAME: "\"AdFlow\""
             };
             for (const [key, val] of Object.entries(updates)) {
@@ -180,8 +180,8 @@ jobs:
               sudo grep -q '^GOTRUE_SMTP_PORT=' /etc/adflow-supabase/gotrue.env || echo 'GOTRUE_SMTP_PORT=587' | sudo tee -a /etc/adflow-supabase/gotrue.env
               sudo sed -i 's/^GOTRUE_SMTP_USER=.*/GOTRUE_SMTP_USER=support@satmi.in/' /etc/adflow-supabase/gotrue.env || true
               sudo grep -q '^GOTRUE_SMTP_USER=' /etc/adflow-supabase/gotrue.env || echo 'GOTRUE_SMTP_USER=support@satmi.in' | sudo tee -a /etc/adflow-supabase/gotrue.env
-              sudo sed -i 's/^GOTRUE_SMTP_PASS=.*/GOTRUE_SMTP_PASS=psucejbasbscslux/' /etc/adflow-supabase/gotrue.env || true
-              sudo grep -q '^GOTRUE_SMTP_PASS=' /etc/adflow-supabase/gotrue.env || echo 'GOTRUE_SMTP_PASS=psucejbasbscslux' | sudo tee -a /etc/adflow-supabase/gotrue.env
+              sudo sed -i 's/^GOTRUE_SMTP_PASS=.*/GOTRUE_SMTP_PASS=iiuwctyrsrukntqn/' /etc/adflow-supabase/gotrue.env || true
+              sudo grep -q '^GOTRUE_SMTP_PASS=' /etc/adflow-supabase/gotrue.env || echo 'GOTRUE_SMTP_PASS=iiuwctyrsrukntqn' | sudo tee -a /etc/adflow-supabase/gotrue.env
               sudo sed -i 's/^GOTRUE_SMTP_ADMIN_EMAIL=.*/GOTRUE_SMTP_ADMIN_EMAIL=support@satmi.in/' /etc/adflow-supabase/gotrue.env || true
               sudo grep -q '^GOTRUE_SMTP_ADMIN_EMAIL=' /etc/adflow-supabase/gotrue.env || echo 'GOTRUE_SMTP_ADMIN_EMAIL=support@satmi.in' | sudo tee -a /etc/adflow-supabase/gotrue.env
               sudo sed -i 's/^GOTRUE_SMTP_SENDER_NAME=.*/GOTRUE_SMTP_SENDER_NAME=AdFlow/' /etc/adflow-supabase/gotrue.env || true

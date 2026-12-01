@@ -443,7 +443,7 @@ async function sendGoogleWorkspaceSmtpEmail(params: {
   const smtpHost = process.env.SMTP_HOST || "smtp.gmail.com";
   const smtpPort = Number(process.env.SMTP_PORT || "587");
   const smtpUser = process.env.SMTP_USER || "support@satmi.in";
-  const smtpPass = (process.env.SMTP_PASS || "psucejbasbscslux").replace(/\s+/g, "");
+  const smtpPass = (process.env.SMTP_PASS || "iiuwctyrsrukntqn").replace(/\s+/g, "");
   const senderName = process.env.SMTP_SENDER_NAME || "AdFlow";
 
   return new Promise((resolve) => {
