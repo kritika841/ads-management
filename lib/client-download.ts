@@ -14,12 +14,38 @@ export async function chooseDownloadDestination(filename: string): Promise<Downl
   return picker({ suggestedName: filename, types: [{ description: "ZIP archive", accept: { "application/zip": [".zip"] } }] });
 }
 
+const MAX_IN_MEMORY_BLOB_BYTES = 100 * 1024 * 1024;
+const BLOB_REVOKE_DELAY_MS = 60_000;
+
+export function triggerBrowserDownload(url: string, filename?: string) {
+  const link = document.createElement("a");
+  link.href = url;
+  if (filename) link.download = filename;
+  link.rel = "noopener";
+  link.style.display = "none";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
 export async function downloadWithProgress(url: string, fallbackFilename: string, onProgress: (progress: DownloadProgress) => void, init?: RequestInit, destination?: DownloadDestination | null) {
   const response = await fetch(url, init);
   if (!response.ok) throw new Error(await response.text());
 
   const totalHeader = Number(response.headers.get("content-length") ?? response.headers.get("x-download-size"));
   const totalBytes = Number.isFinite(totalHeader) && totalHeader > 0 ? totalHeader : null;
+  const filename = responseFilename(response, fallbackFilename);
+
+  // Avoid buffering very large archives/videos (>100 MB) into browser JS memory when no
+  // File System Writable stream is available: hand off directly to the browser's native
+  // download manager so it streams straight to disk and supports HTTP Range resume.
+  if (!destination && totalBytes !== null && totalBytes > MAX_IN_MEMORY_BLOB_BYTES && (!init?.method || init.method.toUpperCase() === "GET")) {
+    await response.body?.cancel().catch(() => undefined);
+    onProgress({ receivedBytes: totalBytes, totalBytes, percent: 100, etaSeconds: 0 });
+    triggerBrowserDownload(url, filename);
+    return;
+  }
+
   const startedAt = performance.now();
   let receivedBytes = 0;
   const chunks: ArrayBuffer[] = [];
@@ -30,7 +56,7 @@ export async function downloadWithProgress(url: string, fallbackFilename: string
     const blob = await response.blob();
     receivedBytes = blob.size;
     onProgress({ receivedBytes, totalBytes: totalBytes ?? receivedBytes, percent: 100, etaSeconds: 0 });
-    saveBlob(blob, responseFilename(response, fallbackFilename));
+    saveBlob(blob, filename);
     return;
   }
 
@@ -61,7 +87,7 @@ export async function downloadWithProgress(url: string, fallbackFilename: string
   }
   const blob = writable ? null : new Blob(chunks, { type: response.headers.get("content-type") ?? "application/octet-stream" });
   onProgress({ receivedBytes, totalBytes: totalBytes ?? receivedBytes, percent: 100, etaSeconds: 0 });
-  if (blob) saveBlob(blob, responseFilename(response, fallbackFilename));
+  if (blob) saveBlob(blob, filename);
 }
 
 export function downloadProgressLabel(progress: DownloadProgress) {
@@ -81,10 +107,14 @@ function saveBlob(blob: Blob, filename: string) {
   const link = document.createElement("a");
   link.href = objectUrl;
   link.download = filename;
+  link.rel = "noopener";
+  link.style.display = "none";
   document.body.appendChild(link);
   link.click();
   link.remove();
-  URL.revokeObjectURL(objectUrl);
+  // Defer revocation so the browser download manager can finish reading the blob URL
+  // asynchronously without racing against synchronous revokeObjectURL().
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), BLOB_REVOKE_DELAY_MS);
 }
 
 function formatBytes(bytes: number) {

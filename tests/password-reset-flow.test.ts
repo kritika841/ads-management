@@ -3,6 +3,8 @@ import { config } from "dotenv";
 
 config({ path: ".env.local" });
 
+const runLiveAuthTests = process.env.RUN_LIVE_AUTH_TESTS === "1";
+
 describe("Password Reset Authentication Flow", () => {
   it("generates correct callback and redirect URLs", () => {
     const origin = "http://localhost:3000";
@@ -24,7 +26,7 @@ describe("Password Reset Authentication Flow", () => {
     expect(`${cleaned}/auth/callback`).toBe("https://adflow.app/auth/callback");
   });
 
-  it("generates a valid single token and verifies OTP cleanly", async () => {
+  it.skipIf(!runLiveAuthTests)("generates a valid single token and verifies OTP cleanly", async () => {
     const { sendPasswordResetEmail } = await import("@/lib/password-security");
     const { createClient } = await import("@supabase/supabase-js");
 
@@ -53,7 +55,7 @@ describe("Password Reset Authentication Flow", () => {
     expect(data.session).toBeDefined();
   });
 
-  it("handles standard non-admin email reset without rate-limit collision", async () => {
+  it.skipIf(!runLiveAuthTests)("handles standard non-admin email reset without rate-limit collision", async () => {
     const { sendPasswordResetEmail } = await import("@/lib/password-security");
 
     const result = await sendPasswordResetEmail("manager@satmi.in", "http://localhost:3001", {

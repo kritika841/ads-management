@@ -8,7 +8,6 @@ import {
   CheckCircle2,
   Clock,
   Copy,
-  ExternalLink,
   History,
   KeyRound,
   Loader2,
@@ -246,12 +245,6 @@ export function SecuritySettingsPanel({
                 <Copy className="mr-1.5 size-3" />
                 {copied ? "Copied Link!" : "Copy Link"}
               </Button>
-              <a href={actionFeedback.actionLink} target="_blank" rel="noopener noreferrer">
-                <Button size="sm" variant="secondary" className="h-7 text-[11px]" type="button">
-                  <ExternalLink className="mr-1.5 size-3" />
-                  Open Link
-                </Button>
-              </a>
             </div>
           ) : null}
         </div>

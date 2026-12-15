@@ -8,7 +8,7 @@ import { hasSupabaseEnv } from "@/lib/supabase/server";
 export default async function LoginPage({
   searchParams
 }: {
-  searchParams: Promise<{ inactive?: string; error?: string; email?: string }>;
+  searchParams: Promise<{ inactive?: string; error?: string; email?: string; password_updated?: string }>;
 }) {
   if (!hasSupabaseEnv()) {
     return <SetupState />;
@@ -17,6 +17,7 @@ export default async function LoginPage({
   const query = await searchParams;
   const isForcedLogoutQuery = query.error === "forced_logout_reset";
   const isPasswordExpiredQuery = query.error === "password_expired" || isForcedLogoutQuery;
+  const isPasswordUpdatedQuery = query.password_updated === "1";
 
   const profile = await getCurrentProfile();
   if (profile?.active) {
@@ -28,15 +29,17 @@ export default async function LoginPage({
 
   const initialMessage = query.inactive
     ? "Your account is not active yet. Ask an admin to approve it."
-    : isForcedLogoutQuery
-      ? "You were forcefully logged out by an administrator. For security, you must reset your password before signing in."
-      : isPasswordExpiredQuery
-        ? "Password expired. Your password has expired after 30 days. Please reset it or contact your administrator."
-        : query.error
-          ? query.error === "oauth_denied"
-            ? "Google sign-in was cancelled or denied. Please try again."
-            : "Google sign-in could not be completed. Use an approved team account and try again."
-          : null;
+    : isPasswordUpdatedQuery
+      ? "Your password has been updated. Please enter your new password to sign in."
+      : isForcedLogoutQuery
+        ? "You were forcefully logged out by an administrator. For security, you must reset your password before signing in."
+        : isPasswordExpiredQuery
+          ? "Password expired. Your password has expired after 30 days. Please reset it or contact your administrator."
+          : query.error
+            ? query.error === "oauth_denied"
+              ? "Google sign-in was cancelled or denied. Please try again."
+              : "Google sign-in could not be completed. Use an approved team account and try again."
+            : null;
 
   return (
     <main className="grid min-h-screen bg-card lg:grid-cols-[minmax(360px,0.8fr)_minmax(520px,1.2fr)]">

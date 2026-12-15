@@ -5,7 +5,7 @@ import Link from "next/link";
 import { Check, Download, ExternalLink, Loader2, SquareCheck, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
-import { downloadProgressLabel, downloadWithProgress, type DownloadProgress } from "@/lib/client-download";
+import { downloadProgressLabel, triggerBrowserDownload, type DownloadProgress } from "@/lib/client-download";
 import type { ExportJobSnapshot } from "@/lib/export-job-types";
 
 function formatDownloadBytes(bytes: number) {
@@ -100,7 +100,18 @@ export function useBulkDownload() {
           throw new Error(job.error || "The ZIP archive could not be prepared.");
         }
 
-        await downloadWithProgress(`/api/ads/export-jobs/${job.id}/download`, filename, setBulkDownloadProgress);
+        const downloadUrl = `/api/ads/export-jobs/${job.id}/download`;
+        const probe = await fetch(downloadUrl, { method: "HEAD", cache: "no-store" });
+        if (!probe.ok) throw new Error(await probe.text() || "The ZIP archive could not be downloaded.");
+        triggerBrowserDownload(downloadUrl, filename);
+        if (job.zipSizeBytes) {
+          setBulkDownloadProgress({
+            receivedBytes: job.zipSizeBytes,
+            totalBytes: job.zipSizeBytes,
+            percent: 100,
+            etaSeconds: 0
+          });
+        }
         setBulkDownloadComplete(true);
 
         const included = job.files.filter((file) => file.state === "included").length;
@@ -121,8 +132,8 @@ export function useBulkDownload() {
         }
 
         toast({
-          title: `${included} video${included === 1 ? "" : "s"} downloaded`,
-          description: `ZIP archive "${filename}" saved to your downloads.`,
+          title: `Download started (${included} video${included === 1 ? "" : "s"})`,
+          description: `If "${filename}" did not start saving automatically, click Download ZIP below or open Settings > Download Logs.`,
           tone: "success"
         });
       } catch (cause) {
@@ -239,6 +250,16 @@ export function BulkDownloadProgress({
           </div>
         </div>
         <div className="flex items-center gap-2">
+          {job?.phase === "ready" ? (
+            <a
+              href={`/api/ads/export-jobs/${job.id}/download`}
+              download
+              className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground shadow-xs hover:bg-primary/90"
+            >
+              <Download className="size-3.5" aria-hidden />
+              Download ZIP
+            </a>
+          ) : null}
           {progress || complete ? (
             <span className="shrink-0 text-sm font-semibold text-primary">{`${percent}%`}</span>
           ) : null}

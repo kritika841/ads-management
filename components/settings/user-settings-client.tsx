@@ -24,6 +24,7 @@ import { Button } from "@/components/ui/button";
 import { Field, Input } from "@/components/ui/field";
 import { Avatar } from "@/components/ui/avatar";
 import { changePasswordAction } from "@/app/actions/password";
+import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 import type { PasswordStatus } from "@/lib/password-security";
 import type { Profile } from "@/lib/types";
 import { roleLabel } from "@/lib/constants";
@@ -100,6 +101,18 @@ export function UserSettingsClient({
       if (!res.ok) {
         setMessage({ type: "error", text: res.error || "Failed to update password." });
         return;
+      }
+
+      // Refresh the browser session with the new password so GoTrue's revocation of prior
+      // refresh tokens does not unexpectedly log this tab out on the next navigation.
+      try {
+        const supabase = createSupabaseBrowserClient();
+        await supabase.auth.signInWithPassword({
+          email: profile.email.trim().toLowerCase(),
+          password: newPassword
+        });
+      } catch {
+        // Non-fatal
       }
 
       setMessage({
@@ -320,6 +333,16 @@ export function UserSettingsClient({
 
           {/* Change Password Form */}
           <form className="space-y-4" onSubmit={handleSubmit}>
+            <input
+              type="email"
+              name="email"
+              autoComplete="username"
+              value={profile.email}
+              readOnly
+              tabIndex={-1}
+              aria-hidden="true"
+              className="sr-only"
+            />
             <Field label="Current Password" htmlFor="current-password">
               <div className="relative">
                 <LockKeyhole className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />

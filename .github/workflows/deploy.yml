@@ -188,6 +188,8 @@ jobs:
               sudo grep -q '^GOTRUE_SMTP_SENDER_NAME=' /etc/adflow-supabase/gotrue.env || echo 'GOTRUE_SMTP_SENDER_NAME=AdFlow' | sudo tee -a /etc/adflow-supabase/gotrue.env
               sudo sed -i 's/^GOTRUE_MAILER_AUTOCONFIRM=.*/GOTRUE_MAILER_AUTOCONFIRM=false/' /etc/adflow-supabase/gotrue.env || true
               sudo grep -q '^GOTRUE_MAILER_AUTOCONFIRM=' /etc/adflow-supabase/gotrue.env || echo 'GOTRUE_MAILER_AUTOCONFIRM=false' | sudo tee -a /etc/adflow-supabase/gotrue.env
+              sudo sed -i 's/^GOTRUE_SECURITY_REFRESH_TOKEN_REUSE_INTERVAL=.*/GOTRUE_SECURITY_REFRESH_TOKEN_REUSE_INTERVAL=60/' /etc/adflow-supabase/gotrue.env || true
+              sudo grep -q '^GOTRUE_SECURITY_REFRESH_TOKEN_REUSE_INTERVAL=' /etc/adflow-supabase/gotrue.env || echo 'GOTRUE_SECURITY_REFRESH_TOKEN_REUSE_INTERVAL=60' | sudo tee -a /etc/adflow-supabase/gotrue.env
               GOTRUE_AFTER="$(sudo sha256sum /etc/adflow-supabase/gotrue.env | awk '{print $1}')"
               if [ "$GOTRUE_BEFORE" != "$GOTRUE_AFTER" ]; then
                 sudo systemctl restart adflow-auth || true

@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState, useTransition } from "react";
-import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -19,7 +18,6 @@ import { Field, Input } from "@/components/ui/field";
 import { resetPasswordWithPolicyAction } from "@/app/actions/password";
 
 export default function UpdatePasswordPage() {
-  const router = useRouter();
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -31,13 +29,15 @@ export default function UpdatePasswordPage() {
   // Verification states: "verifying" | "ready" | "error"
   const [authStatus, setAuthStatus] = useState<"verifying" | "ready" | "error">("verifying");
   const [authError, setAuthError] = useState<string | null>(null);
+  const [accountEmail, setAccountEmail] = useState<string>("");
 
   useEffect(() => {
     let isMounted = true;
     const supabase = createSupabaseBrowserClient();
 
-    const markReady = () => {
+    const markReady = (email?: string | null) => {
       if (isMounted) {
+        if (email) setAccountEmail(email);
         setAuthStatus("ready");
         setAuthError(null);
       }
@@ -49,6 +49,8 @@ export default function UpdatePasswordPage() {
         setAuthError(err);
       }
     };
+
+    let hasExplicitRecoveryParam = false;
 
     // 1. Inspect URL search params and hash fragment for error returns
     try {
@@ -71,6 +73,7 @@ export default function UpdatePasswordPage() {
       const accessToken = hashParams.get("access_token") || searchParams.get("access_token");
       const refreshToken = hashParams.get("refresh_token") || searchParams.get("refresh_token") || "";
       if (accessToken) {
+        hasExplicitRecoveryParam = true;
         supabase.auth
           .setSession({
             access_token: accessToken,
@@ -78,7 +81,7 @@ export default function UpdatePasswordPage() {
           })
           .then(({ data, error: sessionErr }) => {
             if (!sessionErr && (data.session || data.user)) {
-              markReady();
+              markReady(data.user?.email ?? data.session?.user?.email);
             } else if (sessionErr) {
               markError(sessionErr.message || "Failed to establish password recovery session.");
             }
@@ -91,13 +94,14 @@ export default function UpdatePasswordPage() {
       const tokenHash = searchParams.get("token_hash");
       const type = (searchParams.get("type") as "recovery" | null) || "recovery";
       if (tokenHash) {
+        hasExplicitRecoveryParam = true;
         supabase.auth
           .verifyOtp({ token_hash: tokenHash, type })
-          .then(({ error: otpErr }) => {
+          .then(({ data, error: otpErr }) => {
             if (otpErr) {
               markError(otpErr.message || "Failed to verify reset token.");
             } else {
-              markReady();
+              markReady(data.user?.email ?? data.session?.user?.email);
             }
           })
           .catch((err) => markError(err?.message || "Verification failed."));
@@ -107,20 +111,14 @@ export default function UpdatePasswordPage() {
       // 4. Check for PKCE code in search params
       const code = searchParams.get("code");
       if (code) {
+        hasExplicitRecoveryParam = true;
         supabase.auth
           .exchangeCodeForSession(code)
-          .then(({ error: codeErr }) => {
+          .then(({ data, error: codeErr }) => {
             if (codeErr) {
-              // Before failing, check if the session is already established
-              supabase.auth.getSession().then(({ data }) => {
-                if (data.session) {
-                  markReady();
-                } else {
-                  markError(codeErr.message || "Failed to exchange reset code.");
-                }
-              });
+              markError(codeErr.message || "Failed to exchange reset code. Please request a new link.");
             } else {
-              markReady();
+              markReady(data.user?.email ?? data.session?.user?.email);
             }
           })
           .catch((err) => markError(err?.message || "Exchange failed."));
@@ -130,41 +128,29 @@ export default function UpdatePasswordPage() {
       // ignore URL parsing errors
     }
 
-    // 5. Listen for auth state changes (e.g. PASSWORD_RECOVERY, SIGNED_IN)
+    // 5. Listen ONLY for explicit PASSWORD_RECOVERY events (never accept an arbitrary
+    //    existing browser session cookie, which could silently reset the wrong user's password).
     const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
-      if (event === "PASSWORD_RECOVERY" || (event === "SIGNED_IN" && session)) {
-        markReady();
+      if (event === "PASSWORD_RECOVERY" && session?.user) {
+        markReady(session.user.email);
       }
     });
 
-    // 6. Check if session already active (e.g. set by server callback or existing cookie)
-    supabase.auth.getSession().then(({ data }) => {
-      if (data.session) {
-        markReady();
+    // 6. Timeout safeguard: if no recovery event arrives when no explicit token/code was
+    //    supplied in the URL, fail cleanly and ask the user to request a fresh link.
+    const timer = setTimeout(() => {
+      if (isMounted && !hasExplicitRecoveryParam) {
+        setAuthStatus((prev) => {
+          if (prev === "verifying") {
+            setAuthError(
+              "No valid password reset token was found in this link, or the link has expired. Please request a fresh reset link."
+            );
+            return "error";
+          }
+          return prev;
+        });
       }
-    });
-
-    // 7. Timeout safeguard: after 10 seconds, if still verifying, verify once more with getUser()
-    const timer = setTimeout(async () => {
-      if (isMounted) {
-        const {
-          data: { user }
-        } = await supabase.auth.getUser();
-        if (user) {
-          markReady();
-        } else {
-          setAuthStatus((prev) => {
-            if (prev === "verifying") {
-              setAuthError(
-                "Link verification timed out or the link has expired. Please request a fresh reset link."
-              );
-              return "error";
-            }
-            return prev;
-          });
-        }
-      }
-    }, 10000);
+    }, 4000);
 
     return () => {
       isMounted = false;
@@ -198,11 +184,25 @@ export default function UpdatePasswordPage() {
           return;
         }
 
-        // Also sync client session if applicable
-        await supabase.auth.updateUser({ password }).catch(() => null);
+        // Re-establish a fresh session using the newly saved password (since admin
+        // updateUserById revokes old recovery/refresh tokens). If sign-in fails,
+        // redirect cleanly to /login?password_updated=1 instead of bouncing via /dashboard.
+        let signedInFresh = false;
+        if (accountEmail) {
+          const { error: signInErr } = await supabase.auth.signInWithPassword({
+            email: accountEmail.trim().toLowerCase(),
+            password
+          });
+          signedInFresh = !signInErr;
+        }
 
         setSuccess(true);
-        setTimeout(() => router.push("/dashboard"), 2000);
+        const destination = signedInFresh
+          ? "/dashboard"
+          : `/login?password_updated=1${accountEmail ? `&email=${encodeURIComponent(accountEmail)}` : ""}`;
+        setTimeout(() => {
+          window.location.href = destination;
+        }, 1500);
       } catch (err) {
         setMessage(err instanceof Error ? err.message : "Something went wrong. Please try again.");
       }
@@ -287,6 +287,21 @@ export default function UpdatePasswordPage() {
               </div>
             ) : (
               <form className="space-y-4" onSubmit={handleSubmit}>
+                {accountEmail ? (
+                  <div className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                    Updating password for <strong className="text-foreground">{accountEmail}</strong>
+                  </div>
+                ) : null}
+                <input
+                  type="email"
+                  name="email"
+                  autoComplete="username"
+                  value={accountEmail}
+                  readOnly
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  className="sr-only"
+                />
                 <Field label="New password" htmlFor="new-password">
                   <div className="relative">
                     <LockKeyhole className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />

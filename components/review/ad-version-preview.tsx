@@ -83,22 +83,43 @@ export function AdVersionPreview({
     if (!selected?.driveFileId || downloading) return;
     setDownloading(true);
     try {
-      const res = await fetch(`/api/ads/${ad.id}/download?fileId=${encodeURIComponent(selected.driveFileId)}`);
-      if (!res.ok) { toast({ title: "Download failed", description: `Could not download ${ad.name}. Try again.`, tone: "error" }); return; }
-      const blob = await res.blob();
+      const downloadUrl = `/api/ads/${ad.id}/download?fileId=${encodeURIComponent(selected.driveFileId)}`;
+      const res = await fetch(downloadUrl);
+      if (!res.ok) {
+        const message = await res.text().catch(() => "");
+        toast({ title: "Download failed", description: message || `Could not download ${ad.name}. Try again.`, tone: "error" });
+        return;
+      }
       const disposition = res.headers.get("content-disposition") ?? "";
       const filename = disposition.match(/filename="([^"]+)"/)?.[1] ?? `${ad.name}.mp4`;
+      const contentLength = Number(res.headers.get("content-length") ?? "0");
+      if (Number.isFinite(contentLength) && contentLength > 100 * 1024 * 1024) {
+        await res.body?.cancel().catch(() => undefined);
+        const a = document.createElement("a");
+        a.href = downloadUrl;
+        a.download = filename;
+        a.rel = "noopener";
+        a.style.display = "none";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        toast({ title: `${ad.name} download started`, tone: "success" });
+        return;
+      }
+      const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
       a.download = filename;
+      a.rel = "noopener";
+      a.style.display = "none";
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
       toast({ title: `${ad.name} downloaded`, tone: "success" });
-    } catch {
-      toast({ title: "Download failed", description: "Network error — please try again.", tone: "error" });
+    } catch (cause) {
+      toast({ title: "Download failed", description: cause instanceof Error && cause.message ? cause.message : "Network error — please try again.", tone: "error" });
     } finally {
       setDownloading(false);
     }

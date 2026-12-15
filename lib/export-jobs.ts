@@ -124,20 +124,30 @@ export async function getExportJob(id: string, user: { id: string; role?: string
     const isAuthorized = log.user_id === userId || userRole === "admin" || userRole === "manager";
     if (!isAuthorized) return null;
 
+    // A job marked preparing/building in persistent storage that is absent from this
+    // single-instance process's memory was interrupted by a server restart or OOM kill.
+    if (log.status === "preparing" || log.status === "building") {
+      const error = "ZIP preparation was interrupted by a server restart. Please start the download again.";
+      await updateDownloadLog(log.id, { status: "failed", error }).catch(() => undefined);
+      const outputPath = log.zip_file_path || path.join(EXPORT_DIR, `${log.id}.zip`);
+      await unlink(outputPath).catch(() => undefined);
+      return null;
+    }
+
     const outputPath = log.zip_file_path || path.join(EXPORT_DIR, `${log.id}.zip`);
     const fileStat = await stat(outputPath).catch(() => null);
 
-    if (fileStat) {
+    if (fileStat && log.status === "ready") {
       const recoveredJob: InternalJob = {
         id: log.id,
         ownerId: log.user_id,
-        phase: (log.status === "building" || log.status === "preparing") ? log.status : (log.status === "failed" ? "failed" : "ready"),
+        phase: "ready",
         requestedCount: log.creative_count,
         inspectedCount: log.creative_count,
         files: [],
         sourceTotalBytes: log.zip_size_bytes ?? fileStat.size,
         sourceProcessedBytes: log.zip_size_bytes ?? fileStat.size,
-        zipSizeBytes: log.zip_size_bytes ?? fileStat.size,
+        zipSizeBytes: fileStat.size,
         error: log.error,
         createdAt: log.created_at,
         outputPath,
@@ -156,21 +166,26 @@ export async function getExportJobSnapshot(id: string, user: { id: string; role?
   const job = await getExportJob(id, user);
   if (job) return snapshot(job);
 
-  // If in-progress or failed in log but no file yet
+  // If failed or interrupted in log (not active in memory)
   const userId = typeof user === "string" ? user : user.id;
   const userRole = typeof user === "string" ? undefined : user.role;
   const log = await getDownloadLogById(id);
   if (log && (log.user_id === userId || userRole === "admin" || userRole === "manager")) {
+    const isOrphaned = log.status === "preparing" || log.status === "building";
+    const interruptedError = "ZIP preparation was interrupted by a server restart. Please start the download again.";
+    if (isOrphaned) {
+      await updateDownloadLog(log.id, { status: "failed", error: interruptedError }).catch(() => undefined);
+    }
     return {
       id: log.id,
-      phase: log.status,
+      phase: isOrphaned ? "failed" : log.status,
       requestedCount: log.creative_count,
       inspectedCount: log.creative_count,
       files: [],
       sourceTotalBytes: log.zip_size_bytes ?? 0,
       sourceProcessedBytes: log.zip_size_bytes ?? 0,
       zipSizeBytes: log.zip_size_bytes,
-      error: log.error,
+      error: isOrphaned ? interruptedError : log.error,
       createdAt: log.created_at,
     };
   }
@@ -304,9 +319,23 @@ async function listDriveFiles(driveFileId: string, adName: string) {
 async function buildZip(job: InternalJob) {
   const output = createWriteStream(job.outputPath, { flags: "wx" });
   let zipError: Error | null = null;
+  let needsDrain = false;
+  output.on("error", (err) => {
+    zipError = err;
+  });
+  const waitForDrain = async () => {
+    if (!needsDrain) return;
+    needsDrain = false;
+    if (zipError) throw zipError;
+    if (output.destroyed || output.writableEnded) return;
+    await once(output, "drain");
+    if (zipError) throw zipError;
+  };
   const zip = new Zip((error, chunk, final) => {
     if (error) { zipError = error; output.destroy(error); return; }
-    if (chunk?.length) output.write(Buffer.from(chunk));
+    if (chunk?.length && !output.write(Buffer.from(chunk))) {
+      needsDrain = true;
+    }
     if (final) output.end();
   });
 
@@ -318,8 +347,14 @@ async function buildZip(job: InternalJob) {
       await downloadSourceFile(job, file);
       const entry = new ZipPassThrough(file.name);
       zip.add(entry);
-      for await (const chunk of createReadStream(file.tempPath)) entry.push(new Uint8Array(chunk));
+      // Stream with write backpressure so multi-hundred-MB ZIPs never exceed VPS RAM limits.
+      for await (const chunk of createReadStream(file.tempPath, { highWaterMark: 256 * 1024 })) {
+        if (zipError) throw zipError;
+        entry.push(new Uint8Array(chunk));
+        await waitForDrain();
+      }
       entry.push(new Uint8Array(), true);
+      await waitForDrain();
       file.state = "included";
     } catch (cause) {
       file.state = "failed";
@@ -336,6 +371,7 @@ async function buildZip(job: InternalJob) {
     const report = new ZipPassThrough("DOWNLOAD_REPORT.txt");
     zip.add(report);
     report.push(new TextEncoder().encode(reportLines.map((file) => `- ${file.name}: ${file.message}`).join("\n")), true);
+    await waitForDrain();
   }
   zip.end();
   await finished(output);

@@ -21,7 +21,7 @@ import { useToast } from "@/components/ui/toast";
 import { platforms } from "@/lib/constants";
 import { buildPlayableAdVideos } from "@/lib/creative-variations";
 import { runServerAction } from "@/lib/client-action";
-import { downloadProgressLabel, downloadWithProgress, type DownloadProgress } from "@/lib/client-download";
+import { downloadProgressLabel, downloadWithProgress, triggerBrowserDownload, type DownloadProgress } from "@/lib/client-download";
 import type { ExportJobSnapshot } from "@/lib/export-job-types";
 import { canBulkAddToCampaign, canDeleteAd, filterAdsForProfile } from "@/lib/permissions";
 import { creatorCapableProfiles, isCreatorCapableRole } from "@/lib/creators";
@@ -655,15 +655,20 @@ export function DashboardClient({
         setBulkExportJob(job);
       }
       if (job.phase !== "ready") throw new Error(job.error || "The ZIP could not be prepared.");
-      // A save-file picker is only permitted while the original click is still
-      // active. ZIP preparation is asynchronous, so opening one here can hang
-      // indefinitely. Fetch and save the completed archive directly instead.
-      await downloadWithProgress(`/api/ads/export-jobs/${job.id}/download`, filename, setBulkDownloadProgress);
+      // Trigger direct browser-managed download so large multi-hundred-MB ZIPs stream
+      // straight to disk (with Range resume) instead of buffering in browser JS memory.
+      const downloadUrl = `/api/ads/export-jobs/${job.id}/download`;
+      const probe = await fetch(downloadUrl, { method: "HEAD", cache: "no-store" });
+      if (!probe.ok) throw new Error(await probe.text() || "The ZIP archive could not be downloaded.");
+      triggerBrowserDownload(downloadUrl, filename);
+      if (job.zipSizeBytes) {
+        setBulkDownloadProgress({ receivedBytes: job.zipSizeBytes, totalBytes: job.zipSizeBytes, percent: 100, etaSeconds: 0 });
+      }
       try { await markDownloaded(job.files.filter((file) => file.state === "included" && file.adId).map((file) => file.adId!)); }
       catch (cause) { toast({ title: "ZIP downloaded", description: cause instanceof Error ? cause.message : "The Downloaded tag could not be saved.", tone: "error" }); }
       setBulkDownloadComplete(true);
       const included = job.files.filter((file) => file.state === "included").length;
-      toast({ title: `${included} video${included === 1 ? "" : "s"} downloaded`, tone: "success" });
+      toast({ title: `Download started (${included} video${included === 1 ? "" : "s"})`, description: "If your browser did not start saving automatically, click Download ZIP below or open Settings > Download Logs.", tone: "success" });
     } catch (cause) {
       toast({ title: "Download failed", description: cause instanceof Error ? cause.message : "Network error — please try again.", tone: "error" });
     } finally {
@@ -685,8 +690,8 @@ export function DashboardClient({
       try { await markDownloaded([ad.id]); }
       catch (cause) { toast({ title: `${ad.name} downloaded`, description: cause instanceof Error ? cause.message : "The Downloaded tag could not be saved.", tone: "error" }); }
       toast({ title: `${targetFileId && options?.label ? `${ad.name} (${options.label})` : ad.name} downloaded`, tone: "success" });
-    } catch {
-      toast({ title: "Download failed", description: "Network error — please try again.", tone: "error" });
+    } catch (cause) {
+      toast({ title: "Download failed", description: cause instanceof Error && cause.message ? cause.message : "Network error — please try again.", tone: "error" });
     } finally {
       setDownloadingIds((current) => { const next = new Set(current); next.delete(ad.id); return next; });
       window.setTimeout(() => setDownloadProgress((current) => { const next = { ...current }; delete next[ad.id]; return next; }), 1200);
@@ -1795,7 +1800,20 @@ function BulkDownloadProgress({ job, progress, count, complete, onDismiss }: { j
           {job?.zipSizeBytes ? <p className="mt-1 text-xs font-medium text-foreground">Final ZIP size: {formatDownloadBytes(job.zipSizeBytes)} · {included} included{skipped ? ` · ${skipped} skipped/failed` : ""}</p> : null}
         </div>
       </div>
-      <div className="flex items-center gap-2">{progress || complete ? <span className="shrink-0 text-sm font-semibold text-primary">{`${percent}%`}</span> : null}{complete || failed ? <button type="button" className="rounded p-1 text-muted-foreground hover:bg-muted" onClick={onDismiss} aria-label="Dismiss download status"><X className="size-4" /></button> : null}</div>
+      <div className="flex items-center gap-2">
+        {job?.phase === "ready" ? (
+          <a
+            href={`/api/ads/export-jobs/${job.id}/download`}
+            download
+            className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground shadow-xs hover:bg-primary/90"
+          >
+            <Download className="size-3.5" aria-hidden />
+            Download ZIP
+          </a>
+        ) : null}
+        {progress || complete ? <span className="shrink-0 text-sm font-semibold text-primary">{`${percent}%`}</span> : null}
+        {complete || failed ? <button type="button" className="rounded p-1 text-muted-foreground hover:bg-muted" onClick={onDismiss} aria-label="Dismiss download status"><X className="size-4" /></button> : null}
+      </div>
     </div>
     {progress || complete ? <div className="mt-3 h-2 overflow-hidden rounded-full bg-muted" role="progressbar" aria-label="ZIP progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}><div className="h-full rounded-full bg-primary transition-[width] duration-200" style={{ width: `${percent}%` }} /></div> : null}
   </section>;

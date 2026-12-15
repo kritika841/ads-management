@@ -192,9 +192,21 @@ export async function isPasswordReused(
       });
 
       if (!signInErr && signInData?.user) {
-        // Candidate password matches their current active password
-        // Backfill this password into the history store immediately
-        await recordPasswordChange(userId, candidatePassword, emailToTest).catch(() => null);
+        // Candidate password matches their current active password.
+        // Backfill the hash into public.password_history ONLY (never call recordPasswordChange
+        // here, as doing so would reset the user's 30-day password expiration timer on a rejected change).
+        try {
+          const admin = createSupabaseAdminClient();
+          const { salt, hash } = hashPassword(candidatePassword);
+          await admin.from("password_history").insert({
+            user_id: userId,
+            password_hash: hash,
+            salt,
+            created_at: new Date().toISOString()
+          });
+        } catch {
+          // Non-fatal: still reject reuse
+        }
         return true;
       }
     }
@@ -250,22 +262,21 @@ export async function recordPasswordChange(
   localStore[userId] = existing;
   await writeLocalSecurityStore(localStore);
 
-  // 2. Update Supabase Auth user_metadata
+  // 2. Update Supabase Auth user_metadata with small scalar expiry fields ONLY.
+  // Do NOT store `password_history` hashes inside user_metadata: GoTrue embeds user_metadata
+  // into every JWT access token and auth cookie, causing multi-chunk cookie bloat and logouts.
+  // Historical hashes are stored in `public.password_history` and the local store instead.
   try {
     const admin = createSupabaseAdminClient();
     const { data: userObj } = await admin.auth.admin.getUserById(userId);
-    const existingMeta = userObj?.user?.user_metadata || {};
-    const metaHistory: PasswordHistoryEntry[] = Array.isArray(existingMeta.password_history)
-      ? existingMeta.password_history.filter((h: PasswordHistoryEntry) => h.hash !== hash)
-      : [];
-    metaHistory.push(newEntry);
+    const existingMeta = { ...(userObj?.user?.user_metadata || {}) };
 
     await admin.auth.admin.updateUserById(userId, {
       user_metadata: {
         ...existingMeta,
         password_updated_at: lastChangedAt,
         password_expires_at: expiresAt,
-        password_history: metaHistory,
+        password_history: null,
         force_logged_out: false,
         force_logout_at: null
       }
@@ -355,30 +366,83 @@ export async function getUserPasswordStatus(
   let metaWindow: PasswordWindow | null = null;
   let metaForceLoggedOut = false;
   let metaForceLogoutAt: string | null = null;
+  let authLookupFailed = false;
   try {
     const admin = createSupabaseAdminClient();
-    const { data: userObj } = await admin.auth.admin.getUserById(userId);
-    const meta = userObj?.user?.user_metadata;
-    if (meta?.password_updated_at && meta?.password_expires_at) {
-      metaWindow = { lastChangedAt: meta.password_updated_at, expiresAt: meta.password_expires_at };
+    const { data: userObj, error: userErr } = await admin.auth.admin.getUserById(userId);
+    if (userErr || !userObj?.user) {
+      authLookupFailed = true;
+    } else {
+      const meta = userObj.user.user_metadata;
+      if (meta?.password_updated_at && meta?.password_expires_at) {
+        metaWindow = { lastChangedAt: meta.password_updated_at, expiresAt: meta.password_expires_at };
+      }
+      metaForceLoggedOut = Boolean(meta?.force_logged_out);
+      metaForceLogoutAt = meta?.force_logout_at ?? null;
     }
-    metaForceLoggedOut = Boolean(meta?.force_logged_out);
-    metaForceLogoutAt = meta?.force_logout_at ?? null;
   } catch {
-    // Ignore
+    authLookupFailed = true;
   }
+
+  // Also check public.password_history as a resilient Postgres source if user_metadata was unavailable
+  let dbWindow: PasswordWindow | null = null;
+  if (!metaWindow) {
+    try {
+      const admin = createSupabaseAdminClient();
+      const { data: latestRow } = await admin
+        .from("password_history")
+        .select("created_at")
+        .eq("user_id", userId)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (latestRow?.created_at && !Number.isNaN(new Date(latestRow.created_at).getTime())) {
+        const changedMs = new Date(latestRow.created_at).getTime();
+        dbWindow = {
+          lastChangedAt: new Date(changedMs).toISOString(),
+          expiresAt: new Date(changedMs + PASSWORD_EXPIRY_MS).toISOString()
+        };
+      }
+    } catch {
+      // Ignore if table unavailable
+    }
+  }
+
+  // If GoTrue had a transient lookup failure and neither local nor DB history has a newer
+  // record, fail open rather than locking out an active user based on an old profile.created_at.
+  const localWindow = userRecord ? { lastChangedAt: userRecord.lastChangedAt, expiresAt: userRecord.expiresAt } : null;
+  if (authLookupFailed && !metaWindow && !dbWindow && !userRecord?.forceLoggedOut) {
+    const localResolved = localWindow ? resolvePasswordStatus([localWindow], fallbackCreatedAt) : null;
+    if (!localResolved || localResolved.isExpired) {
+      console.warn(`[getUserPasswordStatus] Transient auth lookup failure for ${userId}; failing open instead of forcing lockout.`);
+      const now = Date.now();
+      return {
+        isExpired: false,
+        daysRemaining: PASSWORD_EXPIRY_DAYS,
+        lastChangedAt: new Date(now).toISOString(),
+        expiresAt: new Date(now + PASSWORD_EXPIRY_MS).toISOString(),
+        hasHistory: Boolean(localWindow),
+        forceLoggedOut: false,
+        forceLogoutAt: null
+      };
+    }
+  }
+
+  const latestChangeAt = [metaWindow?.lastChangedAt, dbWindow?.lastChangedAt]
+    .filter((v): v is string => Boolean(v && !Number.isNaN(new Date(v).getTime())))
+    .sort((a, b) => new Date(b).getTime() - new Date(a).getTime())[0];
 
   const localForceLoggedOut = Boolean(
     userRecord?.forceLoggedOut &&
-    (!metaWindow?.lastChangedAt ||
+    (!latestChangeAt ||
       !userRecord.forceLogoutAt ||
-      new Date(metaWindow.lastChangedAt).getTime() <= new Date(userRecord.forceLogoutAt).getTime())
+      new Date(latestChangeAt).getTime() <= new Date(userRecord.forceLogoutAt).getTime())
   );
   const forceLoggedOut = Boolean(localForceLoggedOut || metaForceLoggedOut);
   const forceLogoutAt = forceLoggedOut ? (userRecord?.forceLogoutAt || metaForceLogoutAt || null) : null;
 
   return resolvePasswordStatus(
-    [userRecord ? { lastChangedAt: userRecord.lastChangedAt, expiresAt: userRecord.expiresAt } : null, metaWindow],
+    [localWindow, metaWindow, dbWindow],
     fallbackCreatedAt,
     Date.now(),
     false,

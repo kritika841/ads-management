@@ -5,11 +5,20 @@ import { resilientFetch } from "@/lib/supabase/resilient-fetch";
 export async function middleware(request: NextRequest) {
   const { pathname, searchParams } = request.nextUrl;
 
-  // Skip GoTrue auth round-trips on stateless endpoints (health checks, internal cron endpoints,
-  // and HMAC-signed video byte-range requests) to avoid saturating local sockets and CPU.
+  // Skip redundant GoTrue auth round-trips on stateless endpoints and high-frequency API
+  // routes that authenticate directly via getCurrentProfile() inside their route handler.
+  // This reduces concurrent refresh-token rotation races across open tabs and avoids
+  // saturating local sockets during large downloads.
   if (
     pathname === "/api/health" ||
     pathname === "/api/ads/revalidate" ||
+    pathname === "/api/announcements/pending" ||
+    pathname === "/api/attendance" ||
+    pathname === "/api/user-sessions" ||
+    pathname === "/api/ads/mark-downloaded" ||
+    pathname.startsWith("/api/ads/export-jobs") ||
+    pathname === "/api/ads/export-zip" ||
+    (pathname.startsWith("/api/ads/") && pathname.endsWith("/download")) ||
     pathname.startsWith("/supabase-proxy/") ||
     pathname.startsWith("/api/cron/") ||
     (pathname === "/api/incentives/sync" && request.headers.get("x-internal-cron") === "1") ||

@@ -2,7 +2,7 @@ import { google } from "googleapis";
 import { parseServiceAccountCredentials } from "@/lib/google-credentials";
 
 type DriveAuth = InstanceType<typeof google.auth.GoogleAuth>;
-let cachedDriveAuth: DriveAuth | null | undefined;
+let cachedDriveAuth: { source: string; auth: DriveAuth } | null = null;
 export {
   googleDriveThumbnailUrl,
   normalizeGoogleDriveImageUrl,
@@ -18,6 +18,7 @@ export async function getDriveMetadata(fileId: string) {
   const drive = google.drive({ version: "v3", auth });
   const response = await drive.files.get({
     fileId,
+    supportsAllDrives: true,
     fields: "id,name,mimeType,size,thumbnailLink,webViewLink,webContentLink"
   });
 
@@ -29,7 +30,7 @@ export async function getDriveThumbnail(fileId: string) {
   if (!auth) return null;
 
   const drive = google.drive({ version: "v3", auth });
-  const { data } = await drive.files.get({ fileId, fields: "thumbnailLink" });
+  const { data } = await drive.files.get({ fileId, supportsAllDrives: true, fields: "thumbnailLink" });
   if (!data.thumbnailLink) return null;
 
   const accessToken = await auth.getAccessToken();
@@ -54,6 +55,8 @@ export async function getDriveFolderContents(folderId: string) {
     q: `'${folderId}' in parents and trashed = false`,
     fields: "files(id,name,mimeType,size)",
     pageSize: 100,
+    supportsAllDrives: true,
+    includeItemsFromAllDrives: true
   });
   return res.data.files ?? [];
 }
@@ -63,7 +66,7 @@ export async function getDriveMedia(fileId: string, range?: string | null, signa
   if (!auth) return null;
   const accessToken = await auth.getAccessToken();
   if (!accessToken) return null;
-  return fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`, {
+  return fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`, {
     headers: { Authorization: `Bearer ${accessToken}`, ...(range ? { Range: range } : {}) },
     cache: "no-store",
     signal
@@ -71,12 +74,14 @@ export async function getDriveMedia(fileId: string, range?: string | null, signa
 }
 
 function createDriveAuth() {
-  if (cachedDriveAuth !== undefined) return cachedDriveAuth;
-
   const serviceAccountSource = process.env.GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_DRIVE_SERVICE_ACCOUNT_PATH;
   if (!serviceAccountSource) {
     cachedDriveAuth = null;
-    return cachedDriveAuth;
+    return null;
+  }
+
+  if (cachedDriveAuth && cachedDriveAuth.source === serviceAccountSource) {
+    return cachedDriveAuth.auth;
   }
 
   try {
@@ -84,20 +89,20 @@ function createDriveAuth() {
     // private key, base64 and key-file paths (see lib/google-credentials.js).
     const credentials = parseServiceAccountCredentials(serviceAccountSource);
     if (!credentials) {
-      cachedDriveAuth = null;
-      return cachedDriveAuth;
+      return null;
     }
-    cachedDriveAuth = new google.auth.GoogleAuth({
+    const auth = new google.auth.GoogleAuth({
       credentials,
       scopes: ["https://www.googleapis.com/auth/drive.readonly"]
     });
+    cachedDriveAuth = { source: serviceAccountSource, auth };
+    return auth;
   } catch (err) {
     console.error(
       "Google Drive service-account credentials could not be parsed as JSON or read as a file path. " +
         "It must contain the full service account key JSON (or a path that exists on this machine).",
       err
     );
-    cachedDriveAuth = null;
+    return null;
   }
-  return cachedDriveAuth;
 }

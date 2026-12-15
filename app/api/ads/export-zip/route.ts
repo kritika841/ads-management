@@ -63,6 +63,7 @@ async function exportZip(request: NextRequest, ids: string[]) {
     "Content-Type": "application/zip",
     "Content-Disposition": `attachment; filename="${filename}"`,
     "Cache-Control": "no-store",
+    "X-Accel-Buffering": "no",
     "X-Download-File-Count": String(files.length),
   };
   if (sourceBytes && sourceBytes > 0) headers["X-Download-Size"] = String(sourceBytes);
