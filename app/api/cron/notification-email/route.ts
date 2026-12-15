@@ -76,8 +76,15 @@ export async function GET(request: Request) {
 
       try {
         if (process.env.RESEND_API_KEY) {
+          const rawFrom = process.env.RESEND_FROM_EMAIL?.trim() || process.env.EMAIL_FROM?.trim() || "support@satmi.in";
+          const safeFrom =
+            rawFrom.toLowerCase().includes("example.com") || rawFrom.toLowerCase().includes("onboarding@resend.dev")
+              ? "AdFlow <support@satmi.in>"
+              : rawFrom.includes("<")
+                ? rawFrom
+                : `AdFlow <${rawFrom}>`;
           await resend.emails.send({
-            from: "AdFlow Notifications <notifications@adflow.app>",
+            from: safeFrom,
             to: email,
             subject: `You have ${notes.length} unread notification${notes.length > 1 ? "s" : ""}`,
             html: htmlContent

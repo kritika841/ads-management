@@ -618,8 +618,28 @@ async function sendGoogleWorkspaceSmtpEmail(params: {
 }
 
 /**
+ * Resolves the verified Resend sender address, preferring Task Manager's
+ * `RESEND_FROM_EMAIL` (support@satmi.in), then `EMAIL_FROM`, and falling back to
+ * `support@satmi.in`. Ignores placeholder `example.com` and sandbox `onboarding@resend.dev`.
+ */
+export function resolvePasswordResetFromAddress(): string {
+  const candidates = [
+    process.env.RESEND_FROM_EMAIL?.trim(),
+    process.env.EMAIL_FROM?.trim()
+  ];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const lower = raw.toLowerCase();
+    if (lower.includes("example.com") || lower.includes("onboarding@resend.dev")) continue;
+    return raw.includes("<") ? raw : `AdFlow <${raw}>`;
+  }
+  return "AdFlow <support@satmi.in>";
+}
+
+/**
  * Sends a password reset email to the user's registered email address.
- * Uses Supabase generateLink and sends via Google Workspace SMTP (support@satmi.in) or Resend.
+ * Uses Supabase generateLink and dispatches primarily via Resend (same verified
+ * `support@satmi.in` sender & API key as Task Manager), with Google Workspace SMTP as fallback.
  */
 export async function sendPasswordResetEmail(
   email: string,
@@ -728,52 +748,53 @@ export async function sendPasswordResetEmail(
       </div>
     `;
 
-    // 3. Primary email delivery: Dispatch via Google Workspace SMTP (support@satmi.in)
+    // 3. Primary email delivery: Dispatch via Resend (same verified support@satmi.in setup as Task Manager)
+    const resendApiKey = process.env.RESEND_API_KEY?.trim();
     if (process.env.NODE_ENV !== "test" && !process.env.VITEST) {
       if (actionLink && actionLink !== `${origin}/reset-password`) {
-        const smtpRes = await sendGoogleWorkspaceSmtpEmail({
-          to: normalizedEmail,
-          subject: "AdFlow - Reset Your Password",
-          html: htmlContent
-        });
-        if (smtpRes.ok) {
-          emailDelivered = true;
-          deliveryErrorMessage = null;
-        } else {
-          deliveryErrorMessage = smtpRes.error || "SMTP delivery failed";
-          console.warn("[sendPasswordResetEmail] SMTP notice:", smtpRes.error);
+        if (resendApiKey) {
+          try {
+            const resend = new Resend(resendApiKey);
+            const fromEmail = resolvePasswordResetFromAddress();
+            const resendRes = await resend.emails.send({
+              from: fromEmail,
+              to: normalizedEmail,
+              subject: "AdFlow - Reset Your Password",
+              html: htmlContent
+            });
+
+            if (!resendRes.error) {
+              emailDelivered = true;
+              deliveryErrorMessage = null;
+            } else {
+              deliveryErrorMessage = resendRes.error.message || "Resend delivery failed";
+              console.warn("[sendPasswordResetEmail] Resend delivery notice:", resendRes.error.message);
+            }
+          } catch (resendErr) {
+            deliveryErrorMessage = resendErr instanceof Error ? resendErr.message : "Resend delivery failed";
+            console.warn("[sendPasswordResetEmail] Resend error:", resendErr);
+          }
+        }
+
+        // 4. Secondary fallback: Google Workspace SMTP if Resend is unavailable or returned an error
+        if (!emailDelivered) {
+          const smtpRes = await sendGoogleWorkspaceSmtpEmail({
+            to: normalizedEmail,
+            subject: "AdFlow - Reset Your Password",
+            html: htmlContent
+          });
+          if (smtpRes.ok) {
+            emailDelivered = true;
+            deliveryErrorMessage = null;
+          } else {
+            deliveryErrorMessage = deliveryErrorMessage || smtpRes.error || "SMTP delivery failed";
+            console.warn("[sendPasswordResetEmail] SMTP fallback notice:", smtpRes.error);
+          }
         }
       }
     } else {
-      // In automated test environments (Vitest), avoid firing live outbound SMTP emails that bounce
+      // In automated test environments (Vitest), avoid firing live outbound emails that bounce
       emailDelivered = true;
-    }
-
-    // 4. Secondary fallback: Attempt Resend delivery if SMTP failed and direct link exists
-    if (!emailDelivered && process.env.RESEND_API_KEY && actionLink && actionLink !== `${origin}/reset-password`) {
-      try {
-        const resend = new Resend(process.env.RESEND_API_KEY);
-        const rawFrom = process.env.EMAIL_FROM || "";
-        const fromEmail = rawFrom && !rawFrom.includes("example.com")
-          ? rawFrom
-          : "onboarding@resend.dev";
-
-        const resendRes = await resend.emails.send({
-          from: fromEmail,
-          to: normalizedEmail,
-          subject: "AdFlow - Reset Your Password",
-          html: htmlContent
-        });
-
-        if (!resendRes.error) {
-          emailDelivered = true;
-          deliveryErrorMessage = null;
-        } else {
-          console.warn("[sendPasswordResetEmail] Resend delivery notice:", resendRes.error.message);
-        }
-      } catch (resendErr) {
-        console.warn("[sendPasswordResetEmail] Resend error:", resendErr);
-      }
     }
 
     if (!generateDirectLink && process.env.VITEST) {

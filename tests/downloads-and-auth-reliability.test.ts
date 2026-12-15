@@ -96,4 +96,12 @@ describe("Auth & credential reliability fixes", () => {
     expect(userSettings).toContain("signInWithPassword");
     expect(securityPanel).not.toContain("Open Link");
   });
+
+  it("uses Resend as primary password-reset mailer with Task Manager support@satmi.in credentials", () => {
+    expect(passwordSecurity).toContain("resolvePasswordResetFromAddress");
+    expect(passwordSecurity).toContain("Primary email delivery: Dispatch via Resend");
+    expect(passwordSecurity).toContain("AdFlow <support@satmi.in>");
+    expect(deployYml).toContain("/home/deployer/apps/task-manager/.env.local");
+    expect(deployYml).toContain("GOTRUE_SMTP_HOST=smtp.resend.com");
+  });
 });

@@ -78,6 +78,8 @@ jobs:
           PROD_ENV_B64: ${{ secrets.PROD_ENV_BASE64 }}
           META_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
           META_ACCOUNT: ${{ secrets.META_AD_ACCOUNT_ID }}
+          RESEND_KEY: ${{ secrets.RESEND_API_KEY }}
+          RESEND_FROM: ${{ secrets.RESEND_FROM_EMAIL }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ASSET_URL: ${{ steps.release_artifact.outputs.asset_url }}
         with:
@@ -86,7 +88,7 @@ jobs:
           key: ${{ secrets.VPS_SSH_KEY }}
           port: ${{ secrets.VPS_PORT }}
           command_timeout: 25m
-          envs: PROD_ENV_B64,META_TOKEN,META_ACCOUNT,GH_TOKEN,ASSET_URL
+          envs: PROD_ENV_B64,META_TOKEN,META_ACCOUNT,RESEND_KEY,RESEND_FROM,GH_TOKEN,ASSET_URL
           script: |
             set -e
             APP_DIR="/home/deployer/apps/satmi-ads"
@@ -102,7 +104,8 @@ jobs:
             ENV_FILE="$APP_DIR/.env"
             touch "$ENV_FILE"
 
-            # Merge PROD_ENV_B64 without removing any existing keys in .env, and ensure VPS Supabase + Meta credentials are set
+            # Merge PROD_ENV_B64 without removing any existing keys in .env, sync Task Manager's working
+            # Resend credentials on the same VPS, and ensure VPS Supabase + Meta credentials are set.
             node -e '
             const fs = require("fs");
             const envPath = "'"$ENV_FILE"'";
@@ -120,6 +123,26 @@ jobs:
                 }
               }
             }
+
+            // Read verified Resend credentials from Task Manager on the same VPS when not supplied via GitHub Secrets
+            function readKeyFromFile(filePath, keyName) {
+              if (!fs.existsSync(filePath)) return "";
+              const raw = fs.readFileSync(filePath, "utf8");
+              const m = raw.match(new RegExp(`^${keyName}=(.*)$`, "m"));
+              return m ? m[1].trim().replace(/^["'\'']|["'\'']$/g, "") : "";
+            }
+            const tmEnvCandidates = [
+              "/home/deployer/apps/task-manager/.env.local",
+              "/home/deployer/apps/task-manager/.env"
+            ];
+            let resendApiKey = (process.env.RESEND_KEY || "").trim();
+            let resendFromEmail = (process.env.RESEND_FROM || "").trim();
+            for (const candidate of tmEnvCandidates) {
+              if (!resendApiKey) resendApiKey = readKeyFromFile(candidate, "RESEND_API_KEY");
+              if (!resendFromEmail) resendFromEmail = readKeyFromFile(candidate, "RESEND_FROM_EMAIL");
+            }
+            if (!resendFromEmail) resendFromEmail = "support@satmi.in";
+
             const updates = {
               NEXT_PUBLIC_SUPABASE_URL: "\"https://ads.satmi.in\"",
               SUPABASE_INTERNAL_URL: "\"http://127.0.0.1:8000\"",
@@ -129,6 +152,9 @@ jobs:
               REDIRECT_URI: "\"https://ads.satmi.in/auth/callback\"",
               META_ACCESS_TOKEN: process.env.META_TOKEN || "",
               META_AD_ACCOUNT_ID: process.env.META_ACCOUNT || "",
+              ...(resendApiKey ? { RESEND_API_KEY: JSON.stringify(resendApiKey) } : {}),
+              RESEND_FROM_EMAIL: JSON.stringify(resendFromEmail),
+              EMAIL_FROM: JSON.stringify(resendFromEmail.includes("<") ? resendFromEmail : `AdFlow <${resendFromEmail}>`),
               SMTP_HOST: "\"smtp.gmail.com\"",
               SMTP_PORT: "\"587\"",
               SMTP_USER: "\"support@satmi.in\"",
@@ -147,6 +173,7 @@ jobs:
             fs.writeFileSync(envPath, content, "utf8");
             const keys = content.split(/\r?\n/).map(l => l.match(/^([A-Z0-9_]+)=(.+)$/)).filter(Boolean).map(m => m[1]);
             console.log("Verified .env keys on VPS (" + keys.length + "):", keys.join(", "));
+            console.log("Resend synced:", Boolean(resendApiKey), "from:", resendFromEmail);
             '
 
             # Right-size kernel TCP memory (tcp_mem is in 4KB pages: 32768/49152/65536 = 128MB/192MB/256MB)
@@ -174,14 +201,26 @@ jobs:
 
             if [ -f /etc/adflow-supabase/gotrue.env ]; then
               GOTRUE_BEFORE="$(sudo sha256sum /etc/adflow-supabase/gotrue.env | awk '{print $1}')"
-              sudo sed -i 's/^GOTRUE_SMTP_HOST=.*/GOTRUE_SMTP_HOST=smtp.gmail.com/' /etc/adflow-supabase/gotrue.env || true
-              sudo grep -q '^GOTRUE_SMTP_HOST=' /etc/adflow-supabase/gotrue.env || echo 'GOTRUE_SMTP_HOST=smtp.gmail.com' | sudo tee -a /etc/adflow-supabase/gotrue.env
-              sudo sed -i 's/^GOTRUE_SMTP_PORT=.*/GOTRUE_SMTP_PORT=587/' /etc/adflow-supabase/gotrue.env || true
-              sudo grep -q '^GOTRUE_SMTP_PORT=' /etc/adflow-supabase/gotrue.env || echo 'GOTRUE_SMTP_PORT=587' | sudo tee -a /etc/adflow-supabase/gotrue.env
-              sudo sed -i 's/^GOTRUE_SMTP_USER=.*/GOTRUE_SMTP_USER=support@satmi.in/' /etc/adflow-supabase/gotrue.env || true
-              sudo grep -q '^GOTRUE_SMTP_USER=' /etc/adflow-supabase/gotrue.env || echo 'GOTRUE_SMTP_USER=support@satmi.in' | sudo tee -a /etc/adflow-supabase/gotrue.env
-              sudo sed -i 's/^GOTRUE_SMTP_PASS=.*/GOTRUE_SMTP_PASS=iiuwctyrsrukntqn/' /etc/adflow-supabase/gotrue.env || true
-              sudo grep -q '^GOTRUE_SMTP_PASS=' /etc/adflow-supabase/gotrue.env || echo 'GOTRUE_SMTP_PASS=iiuwctyrsrukntqn' | sudo tee -a /etc/adflow-supabase/gotrue.env
+              ACTIVE_RESEND_KEY="$(grep -E '^RESEND_API_KEY=' "$ENV_FILE" | tail -n 1 | cut -d= -f2- | tr -d '"'\''\r\n' || true)"
+              if [ -n "$ACTIVE_RESEND_KEY" ]; then
+                sudo sed -i 's/^GOTRUE_SMTP_HOST=.*/GOTRUE_SMTP_HOST=smtp.resend.com/' /etc/adflow-supabase/gotrue.env || true
+                sudo grep -q '^GOTRUE_SMTP_HOST=' /etc/adflow-supabase/gotrue.env || echo 'GOTRUE_SMTP_HOST=smtp.resend.com' | sudo tee -a /etc/adflow-supabase/gotrue.env
+                sudo sed -i 's/^GOTRUE_SMTP_PORT=.*/GOTRUE_SMTP_PORT=587/' /etc/adflow-supabase/gotrue.env || true
+                sudo grep -q '^GOTRUE_SMTP_PORT=' /etc/adflow-supabase/gotrue.env || echo 'GOTRUE_SMTP_PORT=587' | sudo tee -a /etc/adflow-supabase/gotrue.env
+                sudo sed -i 's/^GOTRUE_SMTP_USER=.*/GOTRUE_SMTP_USER=resend/' /etc/adflow-supabase/gotrue.env || true
+                sudo grep -q '^GOTRUE_SMTP_USER=' /etc/adflow-supabase/gotrue.env || echo 'GOTRUE_SMTP_USER=resend' | sudo tee -a /etc/adflow-supabase/gotrue.env
+                sudo sed -i "s|^GOTRUE_SMTP_PASS=.*|GOTRUE_SMTP_PASS=${ACTIVE_RESEND_KEY}|" /etc/adflow-supabase/gotrue.env || true
+                sudo grep -q '^GOTRUE_SMTP_PASS=' /etc/adflow-supabase/gotrue.env || echo "GOTRUE_SMTP_PASS=${ACTIVE_RESEND_KEY}" | sudo tee -a /etc/adflow-supabase/gotrue.env
+              else
+                sudo sed -i 's/^GOTRUE_SMTP_HOST=.*/GOTRUE_SMTP_HOST=smtp.gmail.com/' /etc/adflow-supabase/gotrue.env || true
+                sudo grep -q '^GOTRUE_SMTP_HOST=' /etc/adflow-supabase/gotrue.env || echo 'GOTRUE_SMTP_HOST=smtp.gmail.com' | sudo tee -a /etc/adflow-supabase/gotrue.env
+                sudo sed -i 's/^GOTRUE_SMTP_PORT=.*/GOTRUE_SMTP_PORT=587/' /etc/adflow-supabase/gotrue.env || true
+                sudo grep -q '^GOTRUE_SMTP_PORT=' /etc/adflow-supabase/gotrue.env || echo 'GOTRUE_SMTP_PORT=587' | sudo tee -a /etc/adflow-supabase/gotrue.env
+                sudo sed -i 's/^GOTRUE_SMTP_USER=.*/GOTRUE_SMTP_USER=support@satmi.in/' /etc/adflow-supabase/gotrue.env || true
+                sudo grep -q '^GOTRUE_SMTP_USER=' /etc/adflow-supabase/gotrue.env || echo 'GOTRUE_SMTP_USER=support@satmi.in' | sudo tee -a /etc/adflow-supabase/gotrue.env
+                sudo sed -i 's/^GOTRUE_SMTP_PASS=.*/GOTRUE_SMTP_PASS=iiuwctyrsrukntqn/' /etc/adflow-supabase/gotrue.env || true
+                sudo grep -q '^GOTRUE_SMTP_PASS=' /etc/adflow-supabase/gotrue.env || echo 'GOTRUE_SMTP_PASS=iiuwctyrsrukntqn' | sudo tee -a /etc/adflow-supabase/gotrue.env
+              fi
               sudo sed -i 's/^GOTRUE_SMTP_ADMIN_EMAIL=.*/GOTRUE_SMTP_ADMIN_EMAIL=support@satmi.in/' /etc/adflow-supabase/gotrue.env || true
               sudo grep -q '^GOTRUE_SMTP_ADMIN_EMAIL=' /etc/adflow-supabase/gotrue.env || echo 'GOTRUE_SMTP_ADMIN_EMAIL=support@satmi.in' | sudo tee -a /etc/adflow-supabase/gotrue.env
               sudo sed -i 's/^GOTRUE_SMTP_SENDER_NAME=.*/GOTRUE_SMTP_SENDER_NAME=AdFlow/' /etc/adflow-supabase/gotrue.env || true

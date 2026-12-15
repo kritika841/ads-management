@@ -185,7 +185,7 @@ export function LoginForm({
             <div className="rounded-lg border border-primary/30 bg-primary/10 p-4 text-sm text-foreground">
               <p className="font-medium text-primary">Password reset email sent!</p>
               <p className="mt-1 text-xs text-muted-foreground">
-                A secure password reset link has been emailed to <strong>{email}</strong> via Google Workspace.
+                A secure password reset link has been emailed to <strong>{email}</strong>.
               </p>
               <p className="mt-2 text-xs text-muted-foreground">
                 Please check your <strong>Inbox</strong>, <strong>Spam folder</strong>, or existing email threads from <em>AdFlow</em> / <em>support@satmi.in</em>.
