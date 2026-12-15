@@ -61,15 +61,15 @@ jobs:
         run: |
           PORT="${VPS_PORT:-22}"
           echo "Checking SSH reachability on ${VPS_HOST}:${PORT}..."
-          for attempt in $(seq 1 90); do
-            if nc -z -w 5 "$VPS_HOST" "$PORT" 2>/dev/null; then
+          for attempt in $(seq 1 12); do
+            if nc -4 -z -w 5 "$VPS_HOST" "$PORT" 2>/dev/null || nc -z -w 5 "$VPS_HOST" "$PORT" 2>/dev/null; then
               echo "VPS SSH is reachable (attempt $attempt)."
               exit 0
             fi
-            echo "Attempt $attempt/90: VPS not reachable yet (waiting 10s for reboot/network)..."
-            sleep 10
+            echo "Attempt $attempt/12: VPS SSH not reachable yet (waiting 5s)..."
+            sleep 5
           done
-          echo "VPS did not respond on SSH within 15 minutes. Reboot the VPS in Hostinger hPanel and re-run this workflow."
+          echo "VPS did not respond on SSH within ~2 minutes (this runner IP may be blocked by fail2ban/firewall, or sshd needs a restart in Hostinger hPanel). Re-run workflow to try a fresh runner IP."
           exit 1
 
       - name: Extract and restart on VPS
