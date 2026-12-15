@@ -27,13 +27,13 @@ export default function ResetPasswordPage() {
         const clientOrigin = typeof window !== "undefined" ? window.location.origin : undefined;
 
         const res = await requestPasswordResetAction(trimmedEmail, clientOrigin);
-        if (res.ok) {
+        if (res.ok && res.emailDelivered) {
           setSent(true);
           setIsAdmin(Boolean(res.isAdmin));
           setActionLink(res.actionLink || null);
           setEmailDelivered(Boolean(res.emailDelivered));
         } else {
-          setMessage(res.message || "Something went wrong. Please try again.");
+          setMessage(res.message || "Could not deliver password reset email. Please try again or contact your administrator.");
         }
       } catch (err) {
         setMessage(err instanceof Error ? err.message : "Something went wrong. Please try again.");

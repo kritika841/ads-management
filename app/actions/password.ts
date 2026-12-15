@@ -184,13 +184,12 @@ export async function requestPasswordResetAction(
     return { ok: false, message: "Please provide a valid email address.", actionLink: "", emailDelivered: false, isAdmin: false };
   }
 
-  const result = await sendPasswordResetEmail(email, clientOrigin, { generateDirectLink: true });
+  const result = await sendPasswordResetEmail(email, clientOrigin, { generateDirectLink: false });
 
   return {
-    ok: result.ok,
+    ok: result.ok && result.emailDelivered,
     message: result.message,
-    // Provide direct link even for signed-out users due to mailing issues
-    actionLink: result.actionLink || "",
+    actionLink: "",
     emailDelivered: result.emailDelivered,
     isAdmin: false
   };

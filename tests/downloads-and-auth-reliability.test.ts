@@ -12,6 +12,7 @@ const bulkProgress = readFileSync("components/campaigns/bulk-download-progress.t
 const versionPreview = readFileSync("components/review/ad-version-preview.tsx", "utf8");
 
 const passwordSecurity = readFileSync("lib/password-security.ts", "utf8");
+const passwordActions = readFileSync("app/actions/password.ts", "utf8");
 const middleware = readFileSync("middleware.ts", "utf8");
 const loginForm = readFileSync("components/login-form.tsx", "utf8");
 const resetUpdate = readFileSync("app/reset-password/update/page.tsx", "utf8");
@@ -101,7 +102,9 @@ describe("Auth & credential reliability fixes", () => {
     expect(passwordSecurity).toContain("resolvePasswordResetFromAddress");
     expect(passwordSecurity).toContain("Primary email delivery: Dispatch via Resend");
     expect(passwordSecurity).toContain("AdFlow <support@satmi.in>");
-    expect(deployYml).toContain("/home/deployer/apps/task-manager/.env.local");
+    expect(passwordActions).toContain("generateDirectLink: false");
+    expect(deployYml).toContain("pm2 jlist");
+    expect(deployYml).toContain("Synced Resend keys into existing");
     expect(deployYml).toContain("GOTRUE_SMTP_HOST=smtp.resend.com");
   });
 });

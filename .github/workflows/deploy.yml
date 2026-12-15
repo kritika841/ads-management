@@ -124,22 +124,80 @@ jobs:
               }
             }
 
-            // Read verified Resend credentials from Task Manager on the same VPS when not supplied via GitHub Secrets
+            // Discover Task Manager's verified Resend credentials on the same VPS when not supplied via GitHub Secrets.
+            // Check PM2 process env (`pm2 jlist`), PM2 cwd `.env*` files, and `/home/deployer/apps/*/.env*`.
+            const path = require("path");
+            const { execSync } = require("child_process");
             function readKeyFromFile(filePath, keyName) {
-              if (!fs.existsSync(filePath)) return "";
-              const raw = fs.readFileSync(filePath, "utf8");
-              const m = raw.match(new RegExp(`^${keyName}=(.*)$`, "m"));
-              return m ? m[1].trim().replace(/^["'\'']|["'\'']$/g, "") : "";
+              if (!filePath || !fs.existsSync(filePath)) return "";
+              try {
+                const raw = fs.readFileSync(filePath, "utf8");
+                const m = raw.match(new RegExp(`^${keyName}=(.*)$`, "m"));
+                return m ? m[1].trim().replace(/^["'\'']|["'\'']$/g, "") : "";
+              } catch {
+                return "";
+              }
             }
-            const tmEnvCandidates = [
-              "/home/deployer/apps/task-manager/.env.local",
-              "/home/deployer/apps/task-manager/.env"
-            ];
+
             let resendApiKey = (process.env.RESEND_KEY || "").trim();
             let resendFromEmail = (process.env.RESEND_FROM || "").trim();
-            for (const candidate of tmEnvCandidates) {
-              if (!resendApiKey) resendApiKey = readKeyFromFile(candidate, "RESEND_API_KEY");
-              if (!resendFromEmail) resendFromEmail = readKeyFromFile(candidate, "RESEND_FROM_EMAIL");
+            let resendSource = resendApiKey ? "github_secret" : "";
+
+            // 1. Inspect running PM2 processes (e.g. task-manager) for live env & working directory
+            const candidateEnvFiles = [];
+            try {
+              const pm2Raw = execSync("pm2 jlist 2>/dev/null || echo []", { encoding: "utf8" });
+              const procs = JSON.parse(pm2Raw || "[]");
+              const sortedProcs = [...procs].sort((a, b) => {
+                const aTask = /task/i.test(a.name || "") ? 0 : 1;
+                const bTask = /task/i.test(b.name || "") ? 0 : 1;
+                return aTask - bTask;
+              });
+              for (const proc of sortedProcs) {
+                if ((proc.name || "").includes("satmi-ads")) continue;
+                const penv = proc.pm2_env || {};
+                const k = typeof penv.RESEND_API_KEY === "string" ? penv.RESEND_API_KEY.trim() : "";
+                const f = typeof penv.RESEND_FROM_EMAIL === "string" ? penv.RESEND_FROM_EMAIL.trim() : "";
+                if (!resendApiKey && k && !k.startsWith("re_local")) {
+                  resendApiKey = k;
+                  resendSource = `pm2:${proc.name}`;
+                }
+                if (!resendFromEmail && f) resendFromEmail = f;
+                if (typeof penv.pm_cwd === "string" && penv.pm_cwd) {
+                  for (const name of [".env.production.local", ".env.local", ".env.production", ".env"]) {
+                    candidateEnvFiles.push(path.join(penv.pm_cwd, name));
+                  }
+                }
+              }
+            } catch {
+              // ignore pm2 lookup errors
+            }
+
+            // 2. Scan /home/deployer/apps/* (prioritizing task-manager directories, excluding satmi-ads)
+            try {
+              const appsRoot = "/home/deployer/apps";
+              if (fs.existsSync(appsRoot)) {
+                const dirs = fs.readdirSync(appsRoot)
+                  .filter((d) => d !== "satmi-ads")
+                  .sort((a, b) => (/task/i.test(a) ? 0 : 1) - (/task/i.test(b) ? 0 : 1));
+                for (const d of dirs) {
+                  for (const name of [".env.production.local", ".env.local", ".env.production", ".env"]) {
+                    candidateEnvFiles.push(path.join(appsRoot, d, name));
+                  }
+                }
+              }
+            } catch {
+              // ignore dir scan errors
+            }
+
+            for (const candidate of [...new Set(candidateEnvFiles)]) {
+              const k = readKeyFromFile(candidate, "RESEND_API_KEY");
+              const f = readKeyFromFile(candidate, "RESEND_FROM_EMAIL");
+              if (!resendApiKey && k && !k.startsWith("re_local")) {
+                resendApiKey = k;
+                resendSource = candidate;
+              }
+              if (!resendFromEmail && f) resendFromEmail = f;
             }
             if (!resendFromEmail) resendFromEmail = "support@satmi.in";
 
@@ -161,19 +219,41 @@ jobs:
               SMTP_PASS: "\"iiuwctyrsrukntqn\"",
               SMTP_SENDER_NAME: "\"AdFlow\""
             };
-            for (const [key, val] of Object.entries(updates)) {
-              if (!val) continue;
-              const regex = new RegExp(`^${key}=.*$`, "m");
-              if (regex.test(content)) {
-                content = content.replace(regex, `${key}=${val}`);
-              } else {
-                content = (content.endsWith("\n") || content.length === 0 ? content : content + "\n") + `${key}=${val}\n`;
+            function applyUpdates(fileText, map) {
+              let out = fileText;
+              for (const [key, val] of Object.entries(map)) {
+                if (!val) continue;
+                const regex = new RegExp(`^${key}=.*$`, "m");
+                if (regex.test(out)) {
+                  out = out.replace(regex, `${key}=${val}`);
+                } else {
+                  out = (out.endsWith("\n") || out.length === 0 ? out : out + "\n") + `${key}=${val}\n`;
+                }
+              }
+              return out;
+            }
+            content = applyUpdates(content, updates);
+            fs.writeFileSync(envPath, content, "utf8");
+
+            // Next.js loads .env.production.local / .env.local / .env.production with higher
+            // precedence than .env. Sync Resend keys into any of those files if they exist on VPS.
+            const resendOverrides = {
+              ...(resendApiKey ? { RESEND_API_KEY: JSON.stringify(resendApiKey) } : {}),
+              RESEND_FROM_EMAIL: JSON.stringify(resendFromEmail),
+              EMAIL_FROM: JSON.stringify(resendFromEmail.includes("<") ? resendFromEmail : `AdFlow <${resendFromEmail}>`)
+            };
+            for (const extraName of [".env.local", ".env.production", ".env.production.local"]) {
+              const extraPath = path.join("'"$APP_DIR"'", extraName);
+              if (fs.existsSync(extraPath)) {
+                const extraRaw = fs.readFileSync(extraPath, "utf8");
+                fs.writeFileSync(extraPath, applyUpdates(extraRaw, resendOverrides), "utf8");
+                console.log("Synced Resend keys into existing", extraName);
               }
             }
-            fs.writeFileSync(envPath, content, "utf8");
+
             const keys = content.split(/\r?\n/).map(l => l.match(/^([A-Z0-9_]+)=(.+)$/)).filter(Boolean).map(m => m[1]);
             console.log("Verified .env keys on VPS (" + keys.length + "):", keys.join(", "));
-            console.log("Resend synced:", Boolean(resendApiKey), "from:", resendFromEmail);
+            console.log("Resend synced:", Boolean(resendApiKey), "source:", resendSource || "(none)", "prefix:", resendApiKey ? resendApiKey.slice(0, 6) : "(none)", "from:", resendFromEmail);
             '
 
             # Right-size kernel TCP memory (tcp_mem is in 4KB pages: 32768/49152/65536 = 128MB/192MB/256MB)
