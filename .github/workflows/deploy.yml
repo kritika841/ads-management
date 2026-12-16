@@ -5,6 +5,10 @@ on:
     branches: [main]
   workflow_dispatch:
 
+concurrency:
+  group: deploy-satmi-ads
+  cancel-in-progress: false
+
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
@@ -86,7 +90,7 @@ jobs:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
-          port: ${{ secrets.VPS_PORT }}
+          port: ${{ secrets.VPS_PORT || 22 }}
           command_timeout: 25m
           envs: PROD_ENV_B64,META_TOKEN,META_ACCOUNT,RESEND_KEY,RESEND_FROM,GH_TOKEN,ASSET_URL
           script: |
@@ -104,11 +108,13 @@ jobs:
             ENV_FILE="$APP_DIR/.env"
             touch "$ENV_FILE"
 
-            # Merge PROD_ENV_B64 without removing any existing keys in .env, sync Task Manager's working
-            # Resend credentials on the same VPS, and ensure VPS Supabase + Meta credentials are set.
-            node -e '
+            # Merge PROD_ENV_B64 without removing any existing keys in .env, sync verified
+            # Resend credentials (GitHub Secret first, then Task Manager on the same VPS),
+            # and ensure VPS Supabase + Meta credentials are set.
+            APP_DIR="$APP_DIR" ENV_FILE="$ENV_FILE" node <<'NODE_EOF'
             const fs = require("fs");
-            const envPath = "'"$ENV_FILE"'";
+            const envPath = process.env.ENV_FILE;
+            const appDir = process.env.APP_DIR;
             let content = fs.existsSync(envPath) ? fs.readFileSync(envPath, "utf8") : "";
             const b64 = process.env.PROD_ENV_B64 || "";
             if (b64) {
@@ -133,7 +139,7 @@ jobs:
               try {
                 const raw = fs.readFileSync(filePath, "utf8");
                 const m = raw.match(new RegExp(`^${keyName}=(.*)$`, "m"));
-                return m ? m[1].trim().replace(/^["'\'']|["'\'']$/g, "") : "";
+                return m ? m[1].trim().replace(/^["']|["']$/g, "") : "";
               } catch {
                 return "";
               }
@@ -243,7 +249,7 @@ jobs:
               EMAIL_FROM: JSON.stringify(resendFromEmail.includes("<") ? resendFromEmail : `AdFlow <${resendFromEmail}>`)
             };
             for (const extraName of [".env.local", ".env.production", ".env.production.local"]) {
-              const extraPath = path.join("'"$APP_DIR"'", extraName);
+              const extraPath = path.join(appDir, extraName);
               if (fs.existsSync(extraPath)) {
                 const extraRaw = fs.readFileSync(extraPath, "utf8");
                 fs.writeFileSync(extraPath, applyUpdates(extraRaw, resendOverrides), "utf8");
@@ -254,7 +260,7 @@ jobs:
             const keys = content.split(/\r?\n/).map(l => l.match(/^([A-Z0-9_]+)=(.+)$/)).filter(Boolean).map(m => m[1]);
             console.log("Verified .env keys on VPS (" + keys.length + "):", keys.join(", "));
             console.log("Resend synced:", Boolean(resendApiKey), "source:", resendSource || "(none)", "prefix:", resendApiKey ? resendApiKey.slice(0, 6) : "(none)", "from:", resendFromEmail);
-            '
+            NODE_EOF
 
             # Right-size kernel TCP memory (tcp_mem is in 4KB pages: 32768/49152/65536 = 128MB/192MB/256MB)
             # Yesterday's 262144 pages (1GB unswappable kernel memory) + 16MB socket buffers starved 4GB RAM and caused kswapd 522 livelocks.
